@@ -106,6 +106,22 @@ export class ForgotPasswordDto {
   email: string;
 }
 
+/** "Continue with Google" in the mobile app: the ID token Google gave the app. */
+export class GoogleLoginDto {
+  @IsString()
+  @MinLength(20)
+  @MaxLength(4096)
+  idToken: string;
+}
+
+/** The mobile app trades a refresh token for a fresh session instead of logging in again. */
+export class RefreshTokenDto {
+  @IsString()
+  @MinLength(20)
+  @MaxLength(2048)
+  refreshToken: string;
+}
+
 export class ResetPasswordDto {
   @IsEmail()
   email: string;

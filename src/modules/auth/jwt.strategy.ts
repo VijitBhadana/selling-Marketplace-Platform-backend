@@ -15,7 +15,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  async validate(payload: { sub: string; email: string; role: string; pwv?: string }) {
+  async validate(payload: { sub: string; email: string; role: string; pwv?: string; typ?: string }) {
+    // A refresh token is signed with the same secret but only buys a new session at
+    // /auth/refresh — it must never work as an access token.
+    if (payload.typ === 'refresh') throw new UnauthorizedException();
     // Read the account live so an admin suspension locks the user out right away
     // (COD-suspended buyers stay signed in — they still need to see the warning).
     const user = await this.prisma.user.findUnique({

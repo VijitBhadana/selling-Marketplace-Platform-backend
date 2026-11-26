@@ -21,6 +21,8 @@ import { AdminModule } from './modules/admin/admin.module';
 import { AdvertisementsModule } from './modules/advertisements/advertisements.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
 import { GeoModule } from './modules/geo/geo.module';
+import { DevicesModule } from './modules/devices/devices.module';
+import { UploadsModule } from './modules/uploads/uploads.module';
 
 @Module({
   imports: [
@@ -45,6 +47,8 @@ import { GeoModule } from './modules/geo/geo.module';
     AdvertisementsModule,
     DeliveryModule,
     GeoModule,
+    DevicesModule,
+    UploadsModule,
   ],
   controllers: [HealthController],
 })

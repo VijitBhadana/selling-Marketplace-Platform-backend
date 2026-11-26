@@ -12,6 +12,8 @@ export class UsersService {
       select: {
         id: true, name: true, email: true, role: true,
         isSuspended: true, pendingCodWarning: true, codStrikeCount: true,
+        // The mobile app's profile screen shows these too.
+        phone: true, city: true, pincode: true, avatarUrl: true,
       },
     });
     if (!user) throw new NotFoundException('User not found');

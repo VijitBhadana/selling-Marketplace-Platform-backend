@@ -10,12 +10,23 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { MailService } from '../../common/mail/mail.service';
 import { AttemptLimiter } from '../../common/attempt-limiter';
-import { ForgotPasswordDto, LoginDto, RegisterDto, ResendOtpDto, ResetPasswordDto, VerifyOtpDto } from './dto';
+import {
+  ForgotPasswordDto,
+  GoogleLoginDto,
+  LoginDto,
+  RefreshTokenDto,
+  RegisterDto,
+  ResendOtpDto,
+  ResetPasswordDto,
+  VerifyOtpDto,
+} from './dto';
 import { adminLogin } from '../admin/admin-account';
 import { passwordVersion } from './password-version';
+import { verifyGoogleIdToken } from './google-id-token';
 import {
   hashAadhaar,
   isValidAadhaar,
@@ -41,6 +52,10 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_OTP_EMAILS_PER_ADDRESS = 5;
 const MAX_OTP_EMAILS_PER_IP = 60;
 const OTP_EMAIL_WINDOW_MS = 60 * 60 * 1000;
+
+// The mobile app stays signed in with a long-lived refresh token (a JWT with typ "refresh",
+// no DB row). Changing the password changes `pwv` and ends every refresh token too.
+const REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN ?? '60d';
 
 const emailKey = (email: string) => email.trim().toLowerCase();
 
@@ -364,13 +379,7 @@ export class AuthService {
     if (!valid) throw new UnauthorizedException('Invalid credentials');
     this.loginAttempts.reset(emailKey(dto.email));
 
-    if (user.isSuspended) {
-      throw new ForbiddenException(
-        user.suspendedBy === 'ADMIN'
-          ? 'Your account has been suspended by the DukanCloude admin. Please contact support.'
-          : 'Your account has been suspended for repeated no-shows on Cash on Delivery orders.',
-      );
-    }
+    this.assertNotSuspended(user);
 
     // Not an account until the email OTP is verified. Send a fresh code (unless one went
     // out in the last minute) and let the frontend take them to the OTP screen.
@@ -389,10 +398,94 @@ export class AuthService {
     return this.buildAuthResponse(user);
   }
 
+  private assertNotSuspended(user: { isSuspended: boolean; suspendedBy: string | null }) {
+    if (!user.isSuspended) return;
+    throw new ForbiddenException(
+      user.suspendedBy === 'ADMIN'
+        ? 'Your account has been suspended by the DukanCloude admin. Please contact support.'
+        : 'Your account has been suspended for repeated no-shows on Cash on Delivery orders.',
+    );
+  }
+
+  /**
+   * "Continue with Google" (mobile app). Google has already proved the person owns the
+   * inbox, so no OTP is needed. A new email becomes a BUYER account — seller and delivery
+   * sign-ups need their KYC papers, so those still go through the sign-up form.
+   */
+  async googleLogin(dto: GoogleLoginDto) {
+    const profile = await verifyGoogleIdToken(dto.idToken);
+    if (!profile.emailVerified) throw new UnauthorizedException('This Google account has no verified email address.');
+    const email = emailKey(profile.email);
+    if (email === adminLogin().email) throw new ForbiddenException('The admin account cannot sign in with Google.');
+
+    const existing = await this.findByEmail(email);
+    if (existing?.role === 'ADMIN') throw new ForbiddenException('The admin account cannot sign in with Google.');
+
+    // Nobody can sign in with Google's account; they can set a password later with "Forgot password".
+    const unusablePassword = () => bcrypt.hash(randomBytes(32).toString('hex'), 10);
+    const fresh = {
+      name: profile.name || email.split('@')[0],
+      role: 'BUYER' as const,
+      isEmailVerified: true,
+      emailOtpHash: null,
+      emailOtpExpiresAt: null,
+      aadhaarHash: null,
+      aadhaarLast4: null,
+      gstin: null,
+      pan: null,
+    };
+
+    let user;
+    let isNewUser = false;
+    if (!existing) {
+      user = await this.prisma.user.create({
+        data: { ...fresh, email, passwordHash: await unusablePassword(), avatarUrl: profile.picture },
+      });
+      isNewUser = true;
+    } else if (!existing.isEmailVerified) {
+      // An unfinished sign-up on this email may have been made by someone else (it was never
+      // verified), so its password and KYC are not trusted: the Google owner gets a clean account.
+      user = await this.prisma.$transaction(async (tx) => {
+        await tx.deliveryProfile.deleteMany({ where: { userId: existing.id } });
+        return tx.user.update({
+          where: { id: existing.id },
+          data: { ...fresh, email, passwordHash: await unusablePassword(), avatarUrl: existing.avatarUrl ?? profile.picture },
+        });
+      });
+      isNewUser = true;
+    } else {
+      user = existing;
+    }
+
+    this.assertNotSuspended(user);
+    return { ...this.buildAuthResponse(user), isNewUser };
+  }
+
+  /** Mobile app: a valid refresh token gets a new access token (and a new refresh token). */
+  async refresh(dto: RefreshTokenDto) {
+    const expired = () => new UnauthorizedException('Your session has expired. Please log in again.');
+    let payload: { sub?: string; typ?: string; pwv?: string };
+    try {
+      payload = this.jwt.verify(dto.refreshToken);
+    } catch {
+      throw expired();
+    }
+    if (payload.typ !== 'refresh' || !payload.sub) throw expired();
+
+    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+    // A password change since this token was issued signs every device out.
+    if (!user || payload.pwv !== passwordVersion(user.passwordHash)) throw expired();
+    if (user.isSuspended && user.suspendedBy === 'ADMIN') this.assertNotSuspended(user);
+    return this.buildAuthResponse(user);
+  }
+
   private buildAuthResponse(user: { id: string; email: string; name: string; role: string; passwordHash: string }) {
-    const payload = { sub: user.id, email: user.email, role: user.role, pwv: passwordVersion(user.passwordHash) };
+    const pwv = passwordVersion(user.passwordHash);
+    const payload = { sub: user.id, email: user.email, role: user.role, pwv };
     return {
       accessToken: this.jwt.sign(payload),
+      // Ignored by the website; the mobile app keeps it in the phone's keychain.
+      refreshToken: this.jwt.sign({ sub: user.id, typ: 'refresh', pwv }, { expiresIn: REFRESH_EXPIRES_IN }),
       user: { id: user.id, email: user.email, name: user.name, role: user.role },
     };
   }

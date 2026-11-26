@@ -222,8 +222,25 @@ model User {
   deliveryProfile             DeliveryProfile?
   deliveriesTaken             Order[]              @relation("OrderDeliveryPartner")
   deliveryRejections          DeliveryRejection[]
+  deviceTokens                DeviceToken[]
 
   @@map("users")
+}
+
+// Mobile app installs that can receive push notifications (Firebase Cloud Messaging).
+// One row per phone; a token that moves to another account follows the new login.
+model DeviceToken {
+  id         String   @id @default(uuid())
+  userId     String
+  token      String   @unique
+  platform   String // "android" | "ios"
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
 }
 
 // A delivery partner's sign-up papers and the area they take deliveries in.
