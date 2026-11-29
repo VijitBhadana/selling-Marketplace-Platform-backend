@@ -10,7 +10,6 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
-import { randomBytes } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { MailService } from '../../common/mail/mail.service';
 import { AttemptLimiter } from '../../common/attempt-limiter';
@@ -408,9 +407,10 @@ export class AuthService {
   }
 
   /**
-   * "Continue with Google" (mobile app). Google has already proved the person owns the
-   * inbox, so no OTP is needed. A new email becomes a BUYER account — seller and delivery
-   * sign-ups need their KYC papers, so those still go through the sign-up form.
+   * "Continue with Google" (mobile app login screen) — signs in to an account that already
+   * exists, never creates one: buyer, seller and delivery accounts are only made through the
+   * sign-up form (with its KYC and email OTP). Google has proved the person owns the inbox,
+   * so the account with that email — whatever its role — is opened without a password.
    */
   async googleLogin(dto: GoogleLoginDto) {
     const profile = await verifyGoogleIdToken(dto.idToken);
@@ -418,47 +418,30 @@ export class AuthService {
     const email = emailKey(profile.email);
     if (email === adminLogin().email) throw new ForbiddenException('The admin account cannot sign in with Google.');
 
-    const existing = await this.findByEmail(email);
-    if (existing?.role === 'ADMIN') throw new ForbiddenException('The admin account cannot sign in with Google.');
-
-    // Nobody can sign in with Google's account; they can set a password later with "Forgot password".
-    const unusablePassword = () => bcrypt.hash(randomBytes(32).toString('hex'), 10);
-    const fresh = {
-      name: profile.name || email.split('@')[0],
-      role: 'BUYER' as const,
-      isEmailVerified: true,
-      emailOtpHash: null,
-      emailOtpExpiresAt: null,
-      aadhaarHash: null,
-      aadhaarLast4: null,
-      gstin: null,
-      pan: null,
-    };
-
-    let user;
-    let isNewUser = false;
-    if (!existing) {
-      user = await this.prisma.user.create({
-        data: { ...fresh, email, passwordHash: await unusablePassword(), avatarUrl: profile.picture },
+    const user = await this.findByEmail(email);
+    if (!user) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.NOT_FOUND,
+          code: 'NO_ACCOUNT',
+          message: `There's no DukanCloude account with ${email} yet. Create your account first — then you can log in with Google.`,
+        },
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    if (user.role === 'ADMIN') throw new ForbiddenException('The admin account cannot sign in with Google.');
+    // A sign-up that never finished its email OTP isn't an account yet — and may have been made
+    // by someone else with this email — so Google doesn't open it.
+    if (!user.isEmailVerified) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'SIGNUP_NOT_FINISHED',
+        message: 'Your sign-up with this email was not finished. Log in with your email and password to get the verification code, or create the account again.',
       });
-      isNewUser = true;
-    } else if (!existing.isEmailVerified) {
-      // An unfinished sign-up on this email may have been made by someone else (it was never
-      // verified), so its password and KYC are not trusted: the Google owner gets a clean account.
-      user = await this.prisma.$transaction(async (tx) => {
-        await tx.deliveryProfile.deleteMany({ where: { userId: existing.id } });
-        return tx.user.update({
-          where: { id: existing.id },
-          data: { ...fresh, email, passwordHash: await unusablePassword(), avatarUrl: existing.avatarUrl ?? profile.picture },
-        });
-      });
-      isNewUser = true;
-    } else {
-      user = existing;
     }
 
     this.assertNotSuspended(user);
-    return { ...this.buildAuthResponse(user), isNewUser };
+    return { ...this.buildAuthResponse(user), isNewUser: false };
   }
 
   /** Mobile app: a valid refresh token gets a new access token (and a new refresh token). */
