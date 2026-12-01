@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { pushEnabled, sendPush } from '../../common/push/fcm';
 
 @Injectable()
 export class MessagesService {
@@ -85,12 +86,25 @@ export class MessagesService {
   }
 
   async sendMessage(conversationId: string, senderId: string, content: string) {
-    await this.assertParticipant(conversationId, senderId);
+    const conversation = await this.assertParticipant(conversationId, senderId);
     const [message] = await this.prisma.$transaction([
       this.prisma.message.create({ data: { conversationId, senderId, content } }),
       this.prisma.conversation.update({ where: { id: conversationId }, data: {} }),
     ]);
+    void this.pushMessage(conversation, senderId, content);
     return message;
+  }
+
+  /** The other side gets the message on their phone (mobile app; off until push is configured). */
+  private async pushMessage(conversation: { id: string; buyerId: string; sellerId: string; listingId: string | null }, senderId: string, content: string) {
+    if (!pushEnabled()) return;
+    const recipientId = conversation.buyerId === senderId ? conversation.sellerId : conversation.buyerId;
+    const sender = await this.prisma.user.findUnique({ where: { id: senderId }, select: { name: true } }).catch(() => null);
+    await sendPush(this.prisma, [recipientId], {
+      title: sender?.name ?? 'New message',
+      body: content,
+      data: { type: 'MESSAGE', conversationId: conversation.id, listingId: conversation.listingId },
+    });
   }
 
   async listMyConversations(userId: string) {
