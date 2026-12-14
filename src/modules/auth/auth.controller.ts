@@ -1,5 +1,7 @@
 import { Body, Controller, Post, UseGuards, Get, Req, Ip } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { AUTH_RATE_LIMIT } from '../../common/rate-limits';
 import { AuthService } from './auth.service';
 import {
   ForgotPasswordDto,
@@ -18,24 +20,28 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 export class AuthController {
   constructor(private authService: AuthService) {}
 
+  @Throttle(AUTH_RATE_LIMIT)
   @Post('register')
   register(@Body() dto: RegisterDto, @Ip() ip: string) {
     return this.authService.register(dto, ip);
   }
 
+  @Throttle(AUTH_RATE_LIMIT)
   @Post('verify-otp')
   verifyOtp(@Body() dto: VerifyOtpDto) {
     return this.authService.verifyOtp(dto);
   }
 
+  @Throttle(AUTH_RATE_LIMIT)
   @Post('resend-otp')
   resendOtp(@Body() dto: ResendOtpDto, @Ip() ip: string) {
     return this.authService.resendOtp(dto, ip);
   }
 
+  @Throttle(AUTH_RATE_LIMIT)
   @Post('login')
-  login(@Body() dto: LoginDto) {
-    return this.authService.login(dto);
+  login(@Body() dto: LoginDto, @Ip() ip: string) {
+    return this.authService.login(dto, ip);
   }
 
   // Mobile app: "Continue with Google".
@@ -50,11 +56,13 @@ export class AuthController {
     return this.authService.refresh(dto);
   }
 
+  @Throttle(AUTH_RATE_LIMIT)
   @Post('forgot-password')
   forgotPassword(@Body() dto: ForgotPasswordDto, @Ip() ip: string) {
     return this.authService.forgotPassword(dto, ip);
   }
 
+  @Throttle(AUTH_RATE_LIMIT)
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto);

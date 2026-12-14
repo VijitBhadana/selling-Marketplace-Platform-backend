@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { kycImageUrl, removeKycImages } from '../../common/storage/kyc-storage';
 import { deleteListingsCascade } from '../products/product-cleanup';
 import { AnnouncementDto, ListSubscriptionsQuery, ListUsersQuery, UpdateSellerKycDto, UpdateThemeDto } from './dto';
 
@@ -200,6 +201,14 @@ export class AdminService {
       },
     });
     if (!user) throw new NotFoundException('User not found');
+    // KYC photos live in a private bucket: hand the admin short-lived signed links.
+    if (user.deliveryProfile) {
+      const [aadhaarImage, licenseImage] = await Promise.all([
+        kycImageUrl(user.deliveryProfile.aadhaarImage),
+        kycImageUrl(user.deliveryProfile.licenseImage),
+      ]);
+      return { ...user, deliveryProfile: { ...user.deliveryProfile, aadhaarImage, licenseImage } };
+    }
     return user;
   }
 
@@ -227,6 +236,11 @@ export class AdminService {
     const user = await this.prisma.user.findUnique({ where: { id }, select: { role: true } });
     if (!user) throw new NotFoundException('User not found');
     if (user.role === 'ADMIN') throw new BadRequestException('The admin account cannot be deleted');
+    // A delivery partner's ID photos in the private KYC bucket go with the account.
+    const kycDocs = await this.prisma.deliveryProfile.findUnique({
+      where: { userId: id },
+      select: { aadhaarImage: true, licenseImage: true },
+    });
 
     await this.prisma.$transaction(
       async (tx) => {
@@ -256,6 +270,7 @@ export class AdminService {
       },
       { timeout: 30_000 },
     );
+    if (kycDocs) await removeKycImages([kycDocs.aadhaarImage, kycDocs.licenseImage]);
   }
 
   // Every seller account is a subscriber: the subscription starts when the

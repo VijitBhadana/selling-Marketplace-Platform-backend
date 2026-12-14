@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsIn, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsNumber, IsObject, IsOptional, IsString, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
+import { IMAGE_URL_PATTERN, MAX_IMAGE_URL_LENGTH } from '../../common/validators';
 import { PRICE_UNITS } from '../cart/booking-details';
 import { CertificateDto } from '../listings/shop-certificate';
 import { ITEM_CONDITIONS } from './item-condition';
@@ -27,6 +28,8 @@ export class CreateProductDto {
 
   @IsOptional()
   @IsString()
+  @Matches(IMAGE_URL_PATTERN, { message: 'imageUrl must be a JPG, PNG or WebP photo' })
+  @MaxLength(MAX_IMAGE_URL_LENGTH, { message: 'This photo is too large — please choose a smaller one' })
   imageUrl?: string;
 
   @IsOptional()
@@ -105,6 +108,8 @@ export class UpdateProductDto {
 
   @IsOptional()
   @IsString()
+  @Matches(IMAGE_URL_PATTERN, { message: 'imageUrl must be a JPG, PNG or WebP photo' })
+  @MaxLength(MAX_IMAGE_URL_LENGTH, { message: 'This photo is too large — please choose a smaller one' })
   imageUrl?: string;
 
   @IsOptional()

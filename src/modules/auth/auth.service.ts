@@ -7,9 +7,10 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { randomInt } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { MailService } from '../../common/mail/mail.service';
 import { AttemptLimiter } from '../../common/attempt-limiter';
@@ -36,6 +37,7 @@ import {
   normalizePan,
   panMatchesName,
 } from './seller-kyc';
+import { removeKycImages, storeKycImage } from '../../common/storage/kyc-storage';
 import { isImageDataUrl, isValidLicense, isValidVehicleNumber, normalizeLicense, normalizeVehicleNumber } from './delivery-kyc';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -45,6 +47,9 @@ const MAX_OTP_ATTEMPTS = 5;
 // Wrong passwords allowed per email before login is paused for the rest of the window.
 const MAX_LOGIN_ATTEMPTS = 10;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+// Logins from one IP across all emails in the same window — stops one machine spraying
+// passwords at many accounts, while a shared office / college Wi-Fi still has room.
+const MAX_LOGIN_ATTEMPTS_PER_IP = 100;
 // Each sign-up / OTP-resend fires an OTP email. Per address, a few an hour stops anyone
 // flooding one victim's inbox; per IP, a generous cap stops mass spraying from one machine
 // without locking out a college / office Wi-Fi where many real people share an IP.
@@ -54,7 +59,7 @@ const OTP_EMAIL_WINDOW_MS = 60 * 60 * 1000;
 
 // The mobile app stays signed in with a long-lived refresh token (a JWT with typ "refresh",
 // no DB row). Changing the password changes `pwv` and ends every refresh token too.
-const REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN ?? '60d';
+const REFRESH_EXPIRES_IN = (process.env.JWT_REFRESH_EXPIRES_IN ?? '60d') as JwtSignOptions['expiresIn'];
 
 const emailKey = (email: string) => email.trim().toLowerCase();
 
@@ -62,6 +67,7 @@ const emailKey = (email: string) => email.trim().toLowerCase();
 export class AuthService {
   private readonly otpAttempts = new AttemptLimiter(MAX_OTP_ATTEMPTS, OTP_TTL_MS);
   private readonly loginAttempts = new AttemptLimiter(MAX_LOGIN_ATTEMPTS, LOGIN_WINDOW_MS);
+  private readonly loginAttemptsPerIp = new AttemptLimiter(MAX_LOGIN_ATTEMPTS_PER_IP, LOGIN_WINDOW_MS);
   private readonly otpEmailsPerAddress = new AttemptLimiter(MAX_OTP_EMAILS_PER_ADDRESS, OTP_EMAIL_WINDOW_MS);
   private readonly otpEmailsPerIp = new AttemptLimiter(MAX_OTP_EMAILS_PER_IP, OTP_EMAIL_WINDOW_MS);
 
@@ -152,7 +158,25 @@ export class AuthService {
     this.limitOtpEmails(email, ip);
 
     const kyc = sellerKyc ?? deliveryAadhaar;
+    // Photos uploaded for this sign-up — deleted again if the account can't be saved.
+    const uploadedKyc: string[] = [];
+    let saved = false;
     try {
+      if (deliveryProfile) {
+        // Aadhaar / licence photos go to the private KYC bucket; the row keeps a reference.
+        deliveryProfile.aadhaarImage = await storeKycImage(deliveryProfile.aadhaarImage, 'delivery');
+        uploadedKyc.push(deliveryProfile.aadhaarImage);
+        deliveryProfile.licenseImage = await storeKycImage(deliveryProfile.licenseImage, 'delivery');
+        uploadedKyc.push(deliveryProfile.licenseImage);
+      }
+      // A retried sign-up replaces the earlier one's papers.
+      const previousKyc = existing
+        ? await this.prisma.deliveryProfile.findUnique({
+            where: { userId: existing.id },
+            select: { aadhaarImage: true, licenseImage: true },
+          })
+        : null;
+
       await this.releaseFromUnverified({
         phone,
         aadhaarHash: kyc?.aadhaarHash,
@@ -179,9 +203,12 @@ export class AuthService {
             return tx.user.update({ where: { id: existing.id }, data });
           })
         : await this.prisma.user.create({ data });
+      saved = true;
+      if (previousKyc) await removeKycImages([previousKyc.aadhaarImage, previousKyc.licenseImage]);
       await this.issueOtp(user.id, user.email);
       return { email: user.email, message: 'Registered. Enter the OTP sent to your email to verify your account.' };
     } catch (err) {
+      if (!saved) await removeKycImages(uploadedKyc);
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         const target = String(err.meta?.target ?? '');
         if (target.includes('aadhaarHash')) throw new ConflictException('This Aadhaar number is already registered with another account');
@@ -353,7 +380,8 @@ export class AuthService {
   }
 
   private async issueOtp(userId: string, email: string, purpose: 'verify' | 'reset' = 'verify') {
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // crypto.randomInt, not Math.random: the code must not be predictable from earlier ones.
+    const otp = randomInt(100000, 1000000).toString();
     const emailOtpHash = await bcrypt.hash(otp, 10);
     await this.prisma.user.update({
       where: { id: userId },
@@ -365,8 +393,12 @@ export class AuthService {
     else await this.mail.sendOtpEmail(email, otp);
   }
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, ip?: string) {
     // Counted before any await, so a burst of parallel guesses is capped too.
+    const tooManyFromIp = (minutes: number) =>
+      `Too many login attempts from your network. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+    // IP first: a request blocked by the network cap doesn't use up the email's allowance.
+    if (ip) this.loginAttemptsPerIp.attempt(`ip:${ip}`, tooManyFromIp);
     this.loginAttempts.attempt(
       emailKey(dto.email),
       (minutes) => `Too many failed login attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,

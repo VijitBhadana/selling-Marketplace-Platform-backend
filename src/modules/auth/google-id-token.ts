@@ -10,7 +10,7 @@ const googleJwt = new JwtService({});
 // Google's published signing keys — no extra dependency, the JWT library is already here.
 
 const CERTS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
-const ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
+const ISSUERS: [string, ...string[]] = ['accounts.google.com', 'https://accounts.google.com'];
 // The Web OAuth client of the DukanCloude Firebase project. Not a secret: it ships inside the
 // app as well. GOOGLE_CLIENT_IDS (comma-separated) overrides it if the project ever changes.
 const DEFAULT_CLIENT_IDS = '614538604831-blonegt47m2771ppmlp09plsfk5sf0vu.apps.googleusercontent.com';
@@ -55,7 +55,7 @@ export async function verifyGoogleIdToken(idToken: string): Promise<GoogleProfil
   const audience = (process.env.GOOGLE_CLIENT_IDS || DEFAULT_CLIENT_IDS)
     .split(',')
     .map((id) => id.trim())
-    .filter(Boolean);
+    .filter(Boolean) as [string, ...string[]];
   let payload: { email?: string; email_verified?: boolean | string; name?: string; picture?: string };
   try {
     payload = googleJwt.verify(idToken, { publicKey, algorithms: ['RS256'], audience, issuer: ISSUERS });

@@ -1,5 +1,19 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsEnum, IsIn, IsNumber, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsEnum,
+  IsIn,
+  IsNumber,
+  IsObject,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { IMAGE_URL_PATTERN, MAX_IMAGE_URL_LENGTH, MaxJsonSize } from '../../common/validators';
 import { PartialType } from '@nestjs/swagger';
 import { CertificateDto } from './shop-certificate';
 
@@ -70,10 +84,17 @@ export class CreateListingDto {
 
   // Dynamic fields defined by the category's attributeSchema (Section 6.1, Step 3)
   @IsOptional()
+  @IsObject()
+  @MaxJsonSize(10_000)
   attributes?: Record<string, any>;
 
+  // Post Your Ad allows up to 12 photos; each one a resized photo or an https link.
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(12)
+  @IsString({ each: true })
+  @Matches(IMAGE_URL_PATTERN, { each: true, message: 'Each photo must be a JPG, PNG or WebP image' })
+  @MaxLength(MAX_IMAGE_URL_LENGTH, { each: true, message: 'A photo is too large — please choose a smaller one' })
   images?: string[];
 
   // Food, Clinic & Doctors and Sports & Fitness shops only — the licence / certificate photo,

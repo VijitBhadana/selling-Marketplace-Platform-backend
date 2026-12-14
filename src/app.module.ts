@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { GLOBAL_RATE_LIMIT } from './common/rate-limits';
 import { HealthController } from './health.controller';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { MailModule } from './common/mail/mail.module';
@@ -27,6 +30,7 @@ import { UploadsModule } from './modules/uploads/uploads.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ThrottlerModule.forRoot(GLOBAL_RATE_LIMIT),
     PrismaModule,
     MailModule,
     AuthModule,
@@ -51,5 +55,8 @@ import { UploadsModule } from './modules/uploads/uploads.module';
     UploadsModule,
   ],
   controllers: [HealthController],
+  // Every route is rate limited per client IP (see common/rate-limits.ts); the auth
+  // routes add a tighter limit of their own with @Throttle.
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

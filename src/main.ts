@@ -1,8 +1,10 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
-import { json, urlencoded } from 'express';
+import { json, urlencoded, type NextFunction, type Request, type Response } from 'express';
 import { AppModule } from './app.module';
+import { acceptsLargeBody, LARGE_BODY_LIMIT, SMALL_BODY_LIMIT } from './common/body-limits';
+import { securityHeaders } from './common/security-headers';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -13,12 +15,21 @@ async function bootstrap() {
     app.getHttpAdapter().getInstance().set('trust proxy', 1);
   }
 
-  // Post Your Ad / product photos are sent as base64 data URLs in the JSON
-  // body. Express's default 100kb limit rejects those with a silent 413
-  // before they ever reach a controller, so listings/products with a real
-  // photo attached were failing to save — raise it well past a resized photo.
-  app.use(json({ limit: '15mb' }));
-  app.use(urlencoded({ extended: true, limit: '15mb' }));
+  const express = app.getHttpAdapter().getInstance();
+  // Don't advertise the framework (X-Powered-By: Express).
+  express.disable('x-powered-by');
+  app.use(securityHeaders);
+
+  // Photos and papers (listing / product photos, KYC, resumes, finance documents...) are
+  // sent as base64 data URLs in the JSON body, so the routes that carry them accept up to
+  // 15 MB. Every other route gets a small limit — a 15 MB body anywhere else is junk or abuse.
+  const largeJson = json({ limit: LARGE_BODY_LIMIT });
+  const smallJson = json({ limit: SMALL_BODY_LIMIT });
+  app.use((req: Request, res: Response, next: NextFunction) =>
+    (acceptsLargeBody(req.method, req.originalUrl ?? req.url) ? largeJson : smallJson)(req, res, next),
+  );
+  // No client posts HTML forms; keep the form parser for compatibility, but small.
+  app.use(urlencoded({ extended: false, limit: SMALL_BODY_LIMIT }));
 
   const corsOrigins = process.env.CORS_ORIGIN?.split(',').map((o) => o.trim()).filter(Boolean);
   app.enableCors({

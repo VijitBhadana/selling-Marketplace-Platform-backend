@@ -9,7 +9,9 @@ export enum RoleDto {
 }
 
 export class RegisterDto {
+  // Same cap as editing the name later (users/dto.ts).
   @IsString()
+  @MaxLength(80)
   name: string;
 
   @IsEmail()
