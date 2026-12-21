@@ -23,13 +23,22 @@ export class NotificationsService {
           job: { select: { id: true, title: true, companyName: true } },
           // Financing Cloude alerts link to the agency's shop page.
           listing: { select: { id: true, shopName: true, title: true } },
+          // "New order received": which items were ordered (names are snapshotted on the order).
+          order: { select: { items: { select: { productName: true, quantity: true, bookingDetails: true } } } },
         },
       });
       await this.prisma.notification.updateMany({
         where: { userId, read: false },
         data: { read: true },
       });
-      return items;
+      // Only the names and counts go out — a booking's quantity is its units (rooms × nights),
+      // so it's flagged rather than shown as "6×".
+      return items.map(({ order, ...item }) => ({
+        ...item,
+        orderItems:
+          order?.items.map((line) => ({ name: line.productName, quantity: line.quantity, isBooking: line.bookingDetails != null })) ??
+          null,
+      }));
     }
 
     // Buyers get a live "latest products" feed instead of persisted rows —

@@ -1,7 +1,8 @@
-import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CheckoutDto } from './dto';
+import { CheckoutDto, PickupCodeDto } from './dto';
 import { OrdersService } from './orders.service';
 
 @ApiTags('orders')
@@ -33,5 +34,13 @@ export class OrdersController {
   @Post(':id/no-show')
   markNoShow(@Req() req: any, @Param('id') id: string) {
     return this.ordersService.markNoShow(req.user.userId, id);
+  }
+
+  // Seller completes an in-person order with the buyer's pickup code. On top of the
+  // per-order / per-seller wrong-code locks in the service, one client gets 10 tries a minute.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post(':id/pickup-code')
+  completeWithPickupCode(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PickupCodeDto) {
+    return this.ordersService.completeWithPickupCode(req.user.userId, id, dto.code);
   }
 }

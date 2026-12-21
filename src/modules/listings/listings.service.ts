@@ -38,20 +38,7 @@ export class ListingsService {
   async findAll(query: ListingQueryDto) {
     const page = Number(query.page) || 1;
     const pageSize = Math.min(Number(query.pageSize) || 20, 50);
-
-    const where: any = { status: 'ACTIVE', seller: PUBLICLY_VISIBLE_USER };
-    if (query.cloudeSlug) where.cloude = { slug: query.cloudeSlug };
-    if (query.categoryId) where.categoryId = query.categoryId;
-    if (query.categorySlug) where.category = { slug: query.categorySlug };
-    // The visitor's area (navbar location picker): their city or its sub-areas, pincode zone, ~25 km.
-    const near = listingNearWhere(parseNear(query));
-    if (near) where.AND = [near];
-    if (query.q) where.title = { contains: query.q, mode: 'insensitive' };
-    if (query.minPrice || query.maxPrice) {
-      where.price = {};
-      if (query.minPrice) where.price.gte = query.minPrice;
-      if (query.maxPrice) where.price.lte = query.maxPrice;
-    }
+    const where = this.publicListingWhere(query);
 
     // No `images` relation on read endpoints: photos are stored as base64 data
     // URLs and images[0] is the same photo as coverImageUrl, so including it
@@ -80,6 +67,39 @@ export class ListingsService {
       page,
       pageSize,
     };
+  }
+
+  /**
+   * A tiny "has anything changed?" check for the same filters as findAll: how many shops
+   * match and when the newest one was posted. Buyer pages poll this every few seconds and
+   * only reload the (photo-heavy) list when it changes — a new shop goes live, or one is
+   * removed — so shops show up without a page refresh.
+   */
+  async version(query: ListingQueryDto) {
+    const { _count, _max } = await this.prisma.listing.aggregate({
+      where: this.publicListingWhere(query),
+      _count: { _all: true },
+      _max: { createdAt: true },
+    });
+    return { total: _count._all, latest: _max.createdAt?.toISOString() ?? null };
+  }
+
+  /** Live shops of visible sellers, narrowed by the buyer page's filters. */
+  private publicListingWhere(query: ListingQueryDto) {
+    const where: any = { status: 'ACTIVE', seller: PUBLICLY_VISIBLE_USER };
+    if (query.cloudeSlug) where.cloude = { slug: query.cloudeSlug };
+    if (query.categoryId) where.categoryId = query.categoryId;
+    if (query.categorySlug) where.category = { slug: query.categorySlug };
+    // The visitor's area (navbar location picker): their city or its sub-areas, pincode zone, ~25 km.
+    const near = listingNearWhere(parseNear(query));
+    if (near) where.AND = [near];
+    if (query.q) where.title = { contains: query.q, mode: 'insensitive' };
+    if (query.minPrice || query.maxPrice) {
+      where.price = {};
+      if (query.minPrice) where.price.gte = query.minPrice;
+      if (query.maxPrice) where.price.lte = query.maxPrice;
+    }
+    return where;
   }
 
   /**

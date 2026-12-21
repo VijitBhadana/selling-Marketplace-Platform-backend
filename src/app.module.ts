@@ -26,6 +26,7 @@ import { DeliveryModule } from './modules/delivery/delivery.module';
 import { GeoModule } from './modules/geo/geo.module';
 import { DevicesModule } from './modules/devices/devices.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { UploadsModule } from './modules/uploads/uploads.module';
     GeoModule,
     DevicesModule,
     UploadsModule,
+    PaymentsModule,
   ],
   controllers: [HealthController],
   // Every route is rate limited per client IP (see common/rate-limits.ts); the auth

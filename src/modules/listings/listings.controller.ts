@@ -24,6 +24,13 @@ export class ListingsController {
     return this.listingsService.freshFeed(parseNear(query), Number(query.limit) || 8);
   }
 
+  // Buyer pages poll this to show newly posted shops without a refresh — just a count and
+  // the newest shop's time, no shop data. Declared before ':id'.
+  @Get('version')
+  version(@Query() query: ListingQueryDto) {
+    return this.listingsService.version(query);
+  }
+
   // Declared before ':id' so "sitemap" isn't treated as a listing id.
   @Get('sitemap')
   sitemap() {

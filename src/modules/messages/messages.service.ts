@@ -55,25 +55,33 @@ export class MessagesService {
   }
 
   private async assertParticipant(conversationId: string, userId: string) {
-    const conversation = await this.prisma.conversation.findUnique({ where: { id: conversationId } });
-    if (!conversation) throw new NotFoundException('Conversation not found');
-    if (conversation.buyerId !== userId && conversation.sellerId !== userId) {
-      throw new ForbiddenException('Not part of this conversation');
+    const conversation = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: { buyerId: true, sellerId: true },
+    });
+    // Same answer for "doesn't exist" and "not yours", so ids can't be probed.
+    if (!conversation || (conversation.buyerId !== userId && conversation.sellerId !== userId)) {
+      throw new NotFoundException('Conversation not found');
     }
     return conversation;
   }
 
   async listMessages(conversationId: string, userId: string) {
     await this.assertParticipant(conversationId, userId);
-    // Viewing a conversation marks the other side's messages as read.
-    await this.prisma.message.updateMany({
-      where: { conversationId, senderId: { not: userId }, read: false },
-      data: { read: true },
-    });
-    return this.prisma.message.findMany({
-      where: { conversationId },
-      orderBy: { createdAt: 'asc' },
-    });
+    // Viewing a conversation marks the other side's messages as read (the sender's blue
+    // ticks). It only touches their messages, so the list can be read at the same time.
+    const [, messages] = await Promise.all([
+      this.prisma.message.updateMany({
+        where: { conversationId, senderId: { not: userId }, read: false },
+        data: { read: true },
+      }),
+      this.prisma.message.findMany({
+        where: { conversationId },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, conversationId: true, senderId: true, content: true, read: true, createdAt: true },
+      }),
+    ]);
+    return messages;
   }
 
   async sendMessage(conversationId: string, senderId: string, content: string) {

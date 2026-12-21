@@ -1,5 +1,5 @@
-import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsEnum, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 
 export const MAX_PICKUP_ETA_MINUTES = 24 * 60;
 
@@ -42,4 +42,12 @@ export class CheckoutDto {
 
   @IsEnum(PaymentMethodDto)
   paymentMethod: PaymentMethodDto;
+}
+
+// The seller types in the code the buyer tells them at the counter.
+export class PickupCodeDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @Matches(/^\d{4}$/, { message: 'Enter the 4-digit pickup code.' })
+  code: string;
 }

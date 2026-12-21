@@ -23,8 +23,14 @@ async function bootstrap() {
   // Photos and papers (listing / product photos, KYC, resumes, finance documents...) are
   // sent as base64 data URLs in the JSON body, so the routes that carry them accept up to
   // 15 MB. Every other route gets a small limit — a 15 MB body anywhere else is junk or abuse.
-  const largeJson = json({ limit: LARGE_BODY_LIMIT });
-  const smallJson = json({ limit: SMALL_BODY_LIMIT });
+  const jsonOptions = {
+    // Razorpay signs the exact bytes it sent, so its webhook needs the body unparsed too.
+    verify: (req: any, _res: unknown, buf: Buffer) => {
+      if (req.originalUrl?.startsWith('/api/payments/webhook')) req.rawBody = buf;
+    },
+  };
+  const largeJson = json({ ...jsonOptions, limit: LARGE_BODY_LIMIT });
+  const smallJson = json({ ...jsonOptions, limit: SMALL_BODY_LIMIT });
   app.use((req: Request, res: Response, next: NextFunction) =>
     (acceptsLargeBody(req.method, req.originalUrl ?? req.url) ? largeJson : smallJson)(req, res, next),
   );

@@ -897,3 +897,39 @@ model AdvertisementView {
   @@index([userId])
   @@map("advertisement_views")
 }
+
+// Razorpay: where an online payment stands. A checkout attempt starts CREATED; it becomes
+// PAID once Razorpay confirms the money (checkout callback or webhook, whichever is first).
+enum OnlinePaymentStatus {
+  CREATED
+  PAID
+}
+
+// One online checkout attempt. The buyer's bucket list is snapshotted into `plan` when the
+// Razorpay order is made; the Order rows are only created from it after the payment is
+// confirmed — so an abandoned or failed payment never shows up as an order anywhere.
+// No relation to User on purpose: deleting an account must not be blocked by payment history.
+model Payment {
+  id                String              @id @default(uuid())
+  buyerId           String
+  // Amount in rupees (Razorpay is sent it in paise).
+  amount            Decimal             @db.Decimal(12, 2)
+  currency          String              @default("INR")
+  status            OnlinePaymentStatus @default(CREATED)
+  razorpayOrderId   String              @unique
+  razorpayPaymentId String?             @unique
+  // The checkout snapshot the orders are created from (see orders/order-plan.ts).
+  plan              Json
+  // Same bucket list + choices → the same open attempt is reused instead of a new Razorpay order.
+  fingerprint       String
+  // The orders created once it was paid.
+  orderIds          String[]            @default([])
+  // Last failure Razorpay reported (the buyer can retry on the same Razorpay order).
+  lastError         String?
+  paidAt            DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([buyerId, status])
+  @@map("payments")
+}
