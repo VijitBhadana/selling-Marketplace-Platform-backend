@@ -61,11 +61,17 @@ export class ReviewsService {
   }
 
   // "178 Sellers Reporting" style seller-reporting mechanism from the wireframes.
-  // Every report lowers the seller's trust score, so each account gets one report per seller.
+  // Every report lowers the seller's trust score, so only a buyer who has placed an order
+  // with the seller may report them (any order, delivered or not), once per seller —
+  // otherwise a handful of fresh accounts could sink any shop's ranking.
   async reportSeller(reporterId: string, dto: ReportSellerDto) {
     if (dto.sellerId === reporterId) throw new BadRequestException("You can't report yourself.");
-    const seller = await this.prisma.user.findUnique({ where: { id: dto.sellerId }, select: { id: true } });
+    const [seller, ordered] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: dto.sellerId }, select: { id: true } }),
+      this.prisma.order.findFirst({ where: { buyerId: reporterId, sellerId: dto.sellerId }, select: { id: true } }),
+    ]);
     if (!seller) throw new NotFoundException('Seller not found');
+    if (!ordered) throw new ForbiddenException('You can report a seller only after placing an order with them.');
     const already = await this.prisma.sellerReport.findFirst({ where: { reporterId, sellerId: dto.sellerId }, select: { id: true } });
     if (already) throw new ConflictException('You have already reported this seller.');
     return this.prisma.sellerReport.create({ data: { ...dto, reporterId } });

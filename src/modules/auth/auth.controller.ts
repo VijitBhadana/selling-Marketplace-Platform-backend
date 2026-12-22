@@ -1,12 +1,15 @@
-import { Body, Controller, Post, UseGuards, Get, Req, Ip } from '@nestjs/common';
+import { Body, Controller, Post, UseGuards, Get, Req, HttpCode } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import { ExtractJwt } from 'passport-jwt';
+import { ClientIp } from '../../common/client-ip';
 import { AUTH_RATE_LIMIT } from '../../common/rate-limits';
 import { AuthService } from './auth.service';
 import {
   ForgotPasswordDto,
   GoogleLoginDto,
   LoginDto,
+  LogoutDto,
   RefreshTokenDto,
   RegisterDto,
   ResendOtpDto,
@@ -15,6 +18,8 @@ import {
 } from './dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
+const bearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
+
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
@@ -22,7 +27,7 @@ export class AuthController {
 
   @Throttle(AUTH_RATE_LIMIT)
   @Post('register')
-  register(@Body() dto: RegisterDto, @Ip() ip: string) {
+  register(@Body() dto: RegisterDto, @ClientIp() ip: string) {
     return this.authService.register(dto, ip);
   }
 
@@ -34,13 +39,13 @@ export class AuthController {
 
   @Throttle(AUTH_RATE_LIMIT)
   @Post('resend-otp')
-  resendOtp(@Body() dto: ResendOtpDto, @Ip() ip: string) {
+  resendOtp(@Body() dto: ResendOtpDto, @ClientIp() ip: string) {
     return this.authService.resendOtp(dto, ip);
   }
 
   @Throttle(AUTH_RATE_LIMIT)
   @Post('login')
-  login(@Body() dto: LoginDto, @Ip() ip: string) {
+  login(@Body() dto: LoginDto, @ClientIp() ip: string) {
     return this.authService.login(dto, ip);
   }
 
@@ -56,9 +61,18 @@ export class AuthController {
     return this.authService.refresh(dto);
   }
 
+  // Ends this device's session on the server: the access token (and the mobile app's
+  // refresh token, if sent) stops working right away instead of when it expires.
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(200)
+  @Post('logout')
+  logout(@Req() req: any, @Body() dto: LogoutDto) {
+    return this.authService.logout(req.user.userId, bearerToken(req)!, dto.refreshToken);
+  }
+
   @Throttle(AUTH_RATE_LIMIT)
   @Post('forgot-password')
-  forgotPassword(@Body() dto: ForgotPasswordDto, @Ip() ip: string) {
+  forgotPassword(@Body() dto: ForgotPasswordDto, @ClientIp() ip: string) {
     return this.authService.forgotPassword(dto, ip);
   }
 

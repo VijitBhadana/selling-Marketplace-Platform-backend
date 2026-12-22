@@ -10,7 +10,7 @@ import {
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
-import { randomInt } from 'crypto';
+import { randomBytes, randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { MailService } from '../../common/mail/mail.service';
 import { AttemptLimiter } from '../../common/attempt-limiter';
@@ -27,6 +27,7 @@ import {
 import { adminLogin } from '../admin/admin-account';
 import { passwordVersion } from './password-version';
 import { verifyGoogleIdToken } from './google-id-token';
+import { isTokenRevoked, revokeToken } from './token-revocation';
 import {
   hashAadhaar,
   isValidAadhaar,
@@ -70,6 +71,9 @@ export class AuthService {
   private readonly loginAttemptsPerIp = new AttemptLimiter(MAX_LOGIN_ATTEMPTS_PER_IP, LOGIN_WINDOW_MS);
   private readonly otpEmailsPerAddress = new AttemptLimiter(MAX_OTP_EMAILS_PER_ADDRESS, OTP_EMAIL_WINDOW_MS);
   private readonly otpEmailsPerIp = new AttemptLimiter(MAX_OTP_EMAILS_PER_IP, OTP_EMAIL_WINDOW_MS);
+  // A hash of nothing anyone knows: a login for an unknown email is checked against it, so it
+  // takes as long as a wrong password for a real account.
+  private readonly dummyPasswordHash = bcrypt.hash(randomBytes(32).toString('hex'), 10);
 
   constructor(
     private prisma: PrismaService,
@@ -82,10 +86,12 @@ export class AuthService {
     // one can't log in, so signing up again with the same email just replaces it.
     // Emails are case-insensitive ("Asha@X.com" is the same inbox as "asha@x.com"), so new
     // accounts are stored in lower case and matched against older ones in any case.
+    //
+    // The answer never says whether an account already has this email: an existing account
+    // gets the same "enter the OTP" reply as a new sign-up (its owner is emailed a note
+    // instead of a code), and only after the rest of the form has been checked.
     const email = emailKey(dto.email);
     const existing = await this.findByEmail(email);
-    if (existing?.isEmailVerified) throw new ConflictException('Email already registered');
-    if (email === adminLogin().email) throw new ForbiddenException('This email cannot be used to sign up');
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
     // An empty phone string (left blank on the sign-up form) must become `undefined`,
@@ -157,6 +163,20 @@ export class AuthService {
     // typos on the sign-up form don't use up anyone's allowance.
     this.limitOtpEmails(email, ip);
 
+    const accepted = { email, message: 'Registered. Enter the OTP sent to your email to verify your account.' };
+    // The admin's email can never sign up; it is answered like any other and sent nothing.
+    if (email === adminLogin().email) {
+      await this.spendOtpHashTime();
+      return accepted;
+    }
+    if (existing?.isEmailVerified) {
+      // Same reply as a new sign-up, so this can't be used to find out who is registered.
+      // The real owner learns that they already have an account and how to get back in.
+      await this.spendOtpHashTime();
+      await this.mail.sendAlreadyRegisteredEmail(existing.email);
+      return accepted;
+    }
+
     const kyc = sellerKyc ?? deliveryAadhaar;
     // Photos uploaded for this sign-up — deleted again if the account can't be saved.
     const uploadedKyc: string[] = [];
@@ -206,7 +226,7 @@ export class AuthService {
       saved = true;
       if (previousKyc) await removeKycImages([previousKyc.aadhaarImage, previousKyc.licenseImage]);
       await this.issueOtp(user.id, user.email);
-      return { email: user.email, message: 'Registered. Enter the OTP sent to your email to verify your account.' };
+      return accepted;
     } catch (err) {
       if (!saved) await removeKycImages(uploadedKyc);
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -268,8 +288,9 @@ export class AuthService {
     // Counted before the lookup and the (slow) hash check, so parallel guesses can't slip past.
     const attempts = this.otpAttempts.attempt(emailKey(dto.email), () => 'Too many wrong codes. Please request a new OTP.');
     const user = await this.findByEmail(dto.email);
-    if (!user) throw new BadRequestException('Invalid email or OTP');
-    if (user.isEmailVerified) throw new BadRequestException('Email is already verified');
+    // A finished account answers exactly like an unknown email: this screen must not
+    // tell anyone which emails are registered.
+    if (!user || user.isEmailVerified) throw new BadRequestException('Invalid email or OTP');
     if (!user.emailOtpHash || !user.emailOtpExpiresAt || user.emailOtpExpiresAt < new Date()) {
       throw new BadRequestException('OTP has expired. Please request a new one.');
     }
@@ -292,20 +313,26 @@ export class AuthService {
     return this.buildAuthResponse(verified);
   }
 
+  /**
+   * Sends a fresh sign-up code. Like forgotPassword, the answer is the same whether the email
+   * is waiting for verification, already has an account, or is unknown.
+   */
   async resendOtp(dto: ResendOtpDto, ip?: string) {
+    const response = { message: 'A new OTP has been sent to your email.' };
+    // Resend fires an OTP email too, so it draws on the same allowance as sign-up. Counted
+    // for every request, account or not, so a 429 doesn't reveal which emails exist.
+    this.limitOtpEmails(emailKey(dto.email), ip);
+
     const user = await this.findByEmail(dto.email);
-    if (!user) throw new BadRequestException('Invalid email');
-    if (user.isEmailVerified) throw new BadRequestException('Email is already verified');
+    if (!user || user.isEmailVerified) return response;
 
+    // One code a minute; a quicker repeat is answered the same way but sends nothing
+    // (the code sent moments ago still works).
     const sentAt = user.emailOtpExpiresAt ? user.emailOtpExpiresAt.getTime() - OTP_TTL_MS : 0;
-    if (Date.now() - sentAt < OTP_RESEND_COOLDOWN_MS) {
-      throw new BadRequestException('Please wait a minute before requesting another OTP');
-    }
+    if (Date.now() - sentAt < OTP_RESEND_COOLDOWN_MS) return response;
 
-    // Resend fires an OTP email too, so it draws on the same allowance as sign-up.
-    this.limitOtpEmails(user.email, ip);
     await this.issueOtp(user.id, user.email);
-    return { message: 'A new OTP has been sent to your email.' };
+    return response;
   }
 
   /** Counts one OTP email against its address and the caller's IP; throws 429 past either cap. */
@@ -379,6 +406,11 @@ export class AuthService {
     return { message: 'Your password has been updated. Please log in with your new password.' };
   }
 
+  /** The bcrypt work issueOtp does, for replies that must take as long without sending a code. */
+  private async spendOtpHashTime() {
+    await bcrypt.hash(randomInt(100000, 1000000).toString(), 10);
+  }
+
   private async issueOtp(userId: string, email: string, purpose: 'verify' | 'reset' = 'verify') {
     // crypto.randomInt, not Math.random: the code must not be predictable from earlier ones.
     const otp = randomInt(100000, 1000000).toString();
@@ -404,7 +436,11 @@ export class AuthService {
       (minutes) => `Too many failed login attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
     );
     const user = await this.findByEmail(dto.email);
-    if (!user) throw new UnauthorizedException('Invalid credentials');
+    if (!user) {
+      // Same bcrypt work as a real account, so the reply time doesn't reveal the email is unknown.
+      await bcrypt.compare(dto.password, await this.dummyPasswordHash);
+      throw new UnauthorizedException('Invalid credentials');
+    }
 
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!valid) throw new UnauthorizedException('Invalid credentials');
@@ -487,20 +523,50 @@ export class AuthService {
     }
     if (payload.typ !== 'refresh' || !payload.sub) throw expired();
 
-    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+    const [user, revoked] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: payload.sub } }),
+      isTokenRevoked(this.prisma, dto.refreshToken),
+    ]);
+    // Logged out on this device.
+    if (revoked) throw expired();
     // A password change since this token was issued signs every device out.
     if (!user || payload.pwv !== passwordVersion(user.passwordHash)) throw expired();
     if (user.isSuspended && user.suspendedBy === 'ADMIN') this.assertNotSuspended(user);
     return this.buildAuthResponse(user);
   }
 
+  /**
+   * Ends this device's session on the server: its access token — and the mobile app's refresh
+   * token, when sent — stops working now instead of when it expires. Other devices stay signed in.
+   */
+  async logout(userId: string, accessToken: string, refreshToken?: string) {
+    const ending: { token: string; exp?: number }[] = [{ token: accessToken, exp: this.jwt.decode(accessToken)?.exp }];
+    if (refreshToken) {
+      // Only a valid refresh token of this same account; anything else has nothing to end.
+      try {
+        const payload = this.jwt.verify<{ sub?: string; typ?: string; exp?: number }>(refreshToken);
+        if (payload.typ === 'refresh' && payload.sub === userId) ending.push({ token: refreshToken, exp: payload.exp });
+      } catch {
+        // expired or not ours
+      }
+    }
+    for (const { token, exp } of ending) {
+      // Kept until the token would have expired on its own (every token here carries `exp`).
+      const expiresAt = new Date((exp ?? Math.floor(Date.now() / 1000) + 60 * 24 * 60 * 60) * 1000);
+      await revokeToken(this.prisma, token, expiresAt);
+    }
+    return { loggedOut: true };
+  }
+
   private buildAuthResponse(user: { id: string; email: string; name: string; role: string; passwordHash: string }) {
     const pwv = passwordVersion(user.passwordHash);
     const payload = { sub: user.id, email: user.email, role: user.role, pwv };
     return {
-      accessToken: this.jwt.sign(payload),
+      // A random jwtid makes every login's token unique — two logins in the same second
+      // would otherwise get byte-identical tokens, and logging out one would end both.
+      accessToken: this.jwt.sign(payload, { jwtid: randomUUID() }),
       // Ignored by the website; the mobile app keeps it in the phone's keychain.
-      refreshToken: this.jwt.sign({ sub: user.id, typ: 'refresh', pwv }, { expiresIn: REFRESH_EXPIRES_IN }),
+      refreshToken: this.jwt.sign({ sub: user.id, typ: 'refresh', pwv }, { expiresIn: REFRESH_EXPIRES_IN, jwtid: randomUUID() }),
       user: { id: user.id, email: user.email, name: user.name, role: user.role },
     };
   }

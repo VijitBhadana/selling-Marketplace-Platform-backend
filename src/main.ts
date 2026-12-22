@@ -9,8 +9,8 @@ import { securityHeaders } from './common/security-headers';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // Behind one reverse proxy (hosting / load balancer) in production: read the real client
-  // IP from X-Forwarded-For so per-IP throttles key on the user, not the shared proxy IP.
+  // Behind Render's proxies in production (req.protocol / req.secure). Rate limits don't use
+  // req.ip — on Render it is one of a few shared proxy addresses; see common/client-ip.ts.
   if (process.env.NODE_ENV === 'production') {
     app.getHttpAdapter().getInstance().set('trust proxy', 1);
   }

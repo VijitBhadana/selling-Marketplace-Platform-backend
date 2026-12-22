@@ -51,6 +51,23 @@ export class MailService {
     await this.send(to, subject, text, html, `Password reset code for ${to} is ${otp}`);
   }
 
+  /**
+   * Sent instead of a code when someone signs up with an email that already has an account:
+   * the sign-up screen answers the same either way, so the real owner hears it here.
+   */
+  async sendAlreadyRegisteredEmail(to: string) {
+    const subject = 'You already have a DukanCloude account';
+    const text =
+      `Someone just tried to create a new DukanCloude account with this email, but you already have one.\n\n` +
+      `If it was you, simply log in. Forgot your password? Use "Forgot password" on the login page.\n\n` +
+      `If it wasn't you, you can ignore this email — nothing has changed on your account.`;
+    const html =
+      `<p>Someone just tried to create a new DukanCloude account with this email, but <b>you already have one</b>.</p>` +
+      `<p>If it was you, simply log in. Forgot your password? Use "Forgot password" on the login page.</p>` +
+      `<p style="color:#666">If it wasn't you, you can ignore this email — nothing has changed on your account.</p>`;
+    await this.send(to, subject, text, html, `Already-registered notice for ${to}`);
+  }
+
   /** Resend in production, Gmail SMTP locally, or just a log line when neither is configured. */
   private async send(to: string, subject: string, text: string, html: string, devLog: string) {
     const resendKey = process.env.RESEND_API_KEY;

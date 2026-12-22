@@ -933,3 +933,15 @@ model Payment {
   @@index([buyerId, status])
   @@map("payments")
 }
+
+// Login tokens signed out before they expired (see modules/auth/token-revocation.ts). Only a
+// SHA-256 fingerprint is kept, and only until the token would have expired anyway. No
+// relation to User on purpose: deleting an account must not be blocked by these rows.
+model RevokedToken {
+  tokenHash String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+  @@map("revoked_tokens")
+}

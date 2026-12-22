@@ -124,6 +124,14 @@ export class RefreshTokenDto {
   refreshToken: string;
 }
 
+export class LogoutDto {
+  // The mobile app sends its refresh token too, so it can't buy a new session afterwards.
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  refreshToken?: string;
+}
+
 export class ResetPasswordDto {
   @IsEmail()
   email: string;
