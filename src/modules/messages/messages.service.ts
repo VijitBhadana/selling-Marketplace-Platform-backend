@@ -58,7 +58,7 @@ export class MessagesService {
   private async assertParticipant(conversationId: string, userId: string) {
     const conversation = await this.prisma.conversation.findUnique({
       where: { id: conversationId },
-      select: { buyerId: true, sellerId: true },
+      select: { buyerId: true, sellerId: true, listingId: true },
     });
     // Same answer for "doesn't exist" and "not yours", so ids can't be probed.
     if (!conversation || (conversation.buyerId !== userId && conversation.sellerId !== userId)) {
@@ -91,12 +91,16 @@ export class MessagesService {
       this.prisma.message.create({ data: { conversationId, senderId, content } }),
       this.prisma.conversation.update({ where: { id: conversationId }, data: {} }),
     ]);
-    void this.pushMessage(conversation, senderId, content);
+    void this.pushMessage({ id: conversationId, ...conversation }, senderId, content);
     return message;
   }
 
   /** The other side gets the message on their phone (mobile app; off until push is configured). */
-  private async pushMessage(conversation: { id: string; buyerId: string; sellerId: string; listingId: string | null }, senderId: string, content: string) {
+  private async pushMessage(
+    conversation: { id: string; buyerId: string; sellerId: string; listingId: string | null },
+    senderId: string,
+    content: string,
+  ) {
     if (!pushEnabled()) return;
     const recipientId = conversation.buyerId === senderId ? conversation.sellerId : conversation.buyerId;
     const sender = await this.prisma.user.findUnique({ where: { id: senderId }, select: { name: true } }).catch(() => null);
